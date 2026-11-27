@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Travel Agency</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f3f4f6; margin: 0; padding: 2rem 1rem; color: #111827; }
+    .card { max-width: 720px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 1.5rem; box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+    h1 { margin-top: 0; font-size: 1.4rem; }
+    p.hint { color: #6b7280; font-size: .9rem; margin-top: -.5rem; }
+    textarea { width: 100%; min-height: 90px; padding: .75rem; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; resize: vertical; }
+    button { margin-top: .75rem; padding: .6rem 1.4rem; background: #2563eb; color: #fff; border: 0; border-radius: 8px; font-size: 1rem; cursor: pointer; }
+    button:disabled { background: #93c5fd; cursor: not-allowed; }
+    #output { margin-top: 1.25rem; display: none; }
+    .label { font-weight: 600; font-size: .8rem; text-transform: uppercase; color: #6b7280; margin: 1rem 0 .3rem; }
+    .box { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: .75rem; white-space: pre-wrap; word-break: break-word; }
+    .error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+    .tool { font-family: ui-monospace, monospace; font-size: .85rem; margin-bottom: .5rem; }
+    .status { font-size: .8rem; color: #6b7280; margin-top: .75rem; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>AI Travel Agency</h1>
+    <p class="hint">Weather Forecaster → Tour Guide → Packer, coordinated by a supervisor agent.</p>
+    <textarea id="question" placeholder="e.g. I want to go on a weekend trip to the mountains next week. Can you plan some activities for MMR and tell me exactly what I need to pack?"></textarea>
+    <button id="submit">Plan my trip</button>
+
+    <div id="output">
+      <div class="label">Response</div>
+      <div id="response" class="box"></div>
+      <div id="toolsSection">
+        <div class="label">Agent trace</div>
+        <div id="tools" class="box"></div>
+      </div>
+      <div id="status" class="status"></div>
+    </div>
+  </div>
+
+  <script>
+    const questionEl = document.getElementById("question");
+    const submitBtn = document.getElementById("submit");
+    const outputEl = document.getElementById("output");
+    const responseEl = document.getElementById("response");
+    const toolsSection = document.getElementById("toolsSection");
+    const toolsEl = document.getElementById("tools");
+    const statusEl = document.getElementById("status");
+
+    async function ask() {
+      const question = questionEl.value.trim();
+      if (!question) return;
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Thinking...";
+      outputEl.style.display = "block";
+      responseEl.className = "box";
+      responseEl.textContent = "Working on it...";
+      toolsSection.style.display = "none";
+      statusEl.textContent = "";
+
+      try {
+        const res = await fetch("/api/plan-trip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Request failed");
+
+        responseEl.textContent = data.response;
+
+        toolsEl.replaceChildren();
+        data.tool_logs.forEach((log) => {
+          const div = document.createElement("div");
+          div.className = "tool";
+          div.textContent = `[${log.agent}] ${log.action}`;
+          toolsEl.appendChild(div);
+        });
+        toolsSection.style.display = data.tool_logs.length ? "block" : "none";
+
+        const warnings = data.errors.length ? ` | Warnings: ${data.errors.join("; ")}` : "";
+        statusEl.textContent = (data.saved
+          ? `Saved to SQL database (plan id: ${data.plan_id})`
+          : "Warning: plan could not be saved to the SQL database.") + warnings;
+      } catch (err) {
+        responseEl.className = "box error";
+        responseEl.textContent = err.message;
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Plan my trip";
+      }
+    }
+
+    submitBtn.addEventListener("click", ask);
+    questionEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask();
+    });
+  </script>
+</body>
+</html>
