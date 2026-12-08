@@ -49,14 +49,14 @@ def wmo_to_condition(code: int | None) -> SkyCondition:
     return "unknown"
 
 
-async def geocode(*queries: str) -> dict[str, Any]:
-    """Return the first Open-Meteo geocoding hit for the first query that resolves."""
+async def geocode(*queries: str, country_code: str | None = None) -> dict[str, Any]:
+    """Return the first Open-Meteo geocoding hit for the first query that resolves (within `country_code` if given)."""
     for query in filter(None, (q.strip() for q in queries)):
+        params: dict[str, Any] = {"name": query, "count": 1}
+        if country_code:
+            params["countryCode"] = country_code.upper()
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-            resp = await client.get(
-                "https://geocoding-api.open-meteo.com/v1/search",
-                params={"name": query, "count": 1},
-            )
+            resp = await client.get("https://geocoding-api.open-meteo.com/v1/search", params=params)
         resp.raise_for_status()
         results = resp.json().get("results")
         if results:

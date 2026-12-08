@@ -7,7 +7,7 @@
   <style>
     * { box-sizing: border-box; }
     body { font-family: system-ui, sans-serif; background: #f3f4f6; margin: 0; padding: 2rem 1rem; color: #111827; }
-    .card { max-width: 720px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 1.5rem; box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+    .card { max-width: 960px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 1.5rem; box-shadow: 0 2px 10px rgba(0,0,0,.08); }
     h1 { margin-top: 0; font-size: 1.4rem; }
     p.hint { color: #6b7280; font-size: .9rem; margin-top: -.5rem; }
     textarea { width: 100%; min-height: 90px; padding: .75rem; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; resize: vertical; }
@@ -19,6 +19,23 @@
     .error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
     .tool { font-family: ui-monospace, monospace; font-size: .85rem; margin-bottom: .5rem; }
     .status { font-size: .8rem; color: #6b7280; margin-top: .75rem; }
+    .sect { margin-top: 1.5rem; }
+    .sect h2 { font-size: 1.15rem; margin: 0 0 .6rem; padding-bottom: .3rem; border-bottom: 2px solid #e5e7eb; }
+    .sect h3 { font-size: 1rem; margin: 1rem 0 .4rem; color: #1f2937; }
+    .kv { display: grid; grid-template-columns: 11rem 1fr; gap: .35rem .75rem; margin: 0; }
+    .kv dt { font-weight: 600; color: #374151; }
+    .kv dd { margin: 0; }
+    table.data { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    table.data th, table.data td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+    table.data th { background: #f9fafb; font-size: .78rem; text-transform: uppercase; color: #6b7280; }
+    .badge { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .75rem; background: #e0e7ff; color: #3730a3; margin-left: .35rem; }
+    .badge.good { background: #dcfce7; color: #166534; }
+    .badge.warn { background: #fef3c7; color: #92400e; }
+    .why { color: #6b7280; font-size: .85rem; }
+    .empty { color: #6b7280; font-style: italic; }
+    .note { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: .5rem .75rem; margin-top: .5rem; font-size: .9rem; }
+    ul.items { margin: 0; padding-left: 1.2rem; }
+    ul.items li { margin-bottom: .3rem; }
   </style>
 </head>
 <body>
@@ -29,12 +46,12 @@
     <button id="submit">Plan my trip</button>
 
     <div id="output">
-      <div class="label">Response</div>
       <div id="response" class="box"></div>
-      <div id="toolsSection">
-        <div class="label">Agent trace</div>
+      <div id="plan"></div>
+      <details id="toolsSection">
+        <summary class="label">Agent trace</summary>
         <div id="tools" class="box"></div>
-      </div>
+      </details>
       <div id="status" class="status"></div>
     </div>
   </div>
@@ -44,10 +61,144 @@
     const submitBtn = document.getElementById("submit");
     const outputEl = document.getElementById("output");
     const responseEl = document.getElementById("response");
+    const planEl = document.getElementById("plan");
     const toolsSection = document.getElementById("toolsSection");
     const toolsEl = document.getElementById("tools");
     const statusEl = document.getElementById("status");
 
+    // Builds DOM nodes with textContent only, so model/web text can never inject HTML.
+    function h(tag, cls, text) {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined && text !== null) e.textContent = text;
+      return e;
+    }
+    const inr = (n) => (n === null || n === undefined ? "—" : "₹" + Math.round(n).toLocaleString("en-IN"));
+    const fmtDay = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+    const fmtDateTime = (iso) => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    const title = (s) => s.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+    function section(heading) {
+      const s = h("section", "sect");
+      s.appendChild(h("h2", null, heading));
+      planEl.appendChild(s);
+      return s;
+    }
+
+    function dataTable(headers, rows) {
+      const t = h("table", "data");
+      const head = t.createTHead().insertRow();
+      headers.forEach((x) => head.appendChild(h("th", null, x)));
+      const body = t.createTBody();
+      rows.forEach((cells) => {
+        const tr = body.insertRow();
+        cells.forEach((c) => {
+          const td = tr.insertCell();
+          if (c instanceof Node) td.appendChild(c); else td.textContent = c;
+        });
+      });
+      return t;
+    }
+
+    function renderPlan(plan) {
+      planEl.replaceChildren();
+      const req = plan.request, wx = plan.weather, tour = plan.tour;
+      const opts = plan.travel_options, choice = plan.travel_choice;
+
+      const dest = section("📍 Destination");
+      const kv = h("dl", "kv");
+      [
+        ["Destination", req.destination],
+        ["Resolved location", wx.location_name],
+        ["Dates", `${fmtDay(req.start_date)} → ${fmtDay(req.end_date)} (${wx.days.length} day(s))`],
+        ["Travellers", String(req.travelers)],
+        ["Preferences", req.preferences.length ? req.preferences.join(", ") : "None stated"],
+        ["Overall weather", `${title(wx.overall)} (source: ${wx.source})`],
+      ].forEach(([k, v]) => { kv.appendChild(h("dt", null, k)); kv.appendChild(h("dd", null, v)); });
+      dest.appendChild(kv);
+
+      const weather = section("🌦 Weather");
+      weather.appendChild(dataTable(["Day", "Conditions", "Temp", "Rain"], wx.days.map((d) => [
+        fmtDay(d.day), d.description, `${Math.round(d.temp_min_c)}–${Math.round(d.temp_max_c)}°C`,
+        `${d.precipitation_mm.toFixed(1)} mm` + (d.precipitation_probability_pct !== null ? ` (${d.precipitation_probability_pct}%)` : ""),
+      ])));
+
+      const days = section("🗓 Itinerary");
+      days.appendChild(h("p", "why", tour.weather_strategy));
+      const order = { morning: 0, afternoon: 1, evening: 2 };
+      wx.days.forEach((d, i) => {
+        days.appendChild(h("h3", null, `Day ${i + 1} — ${fmtDay(d.day)} (${d.description}, ${Math.round(d.temp_min_c)}–${Math.round(d.temp_max_c)}°C)`));
+        const todays = tour.activities.filter((a) => a.day === d.day).sort((a, b) => order[a.time_of_day] - order[b.time_of_day]);
+        if (!todays.length) { days.appendChild(h("p", "empty", "No activities planned.")); return; }
+        days.appendChild(dataTable(["When", "Activity", "Details"], todays.map((a) => {
+          const what = h("div");
+          what.appendChild(h("strong", null, a.name));
+          what.appendChild(h("span", "badge", a.category + (a.difficulty ? ` · ${a.difficulty}` : "")));
+          if (a.indoor_or_covered) what.appendChild(h("span", "badge good", "indoor/covered"));
+          const why = h("div");
+          why.appendChild(h("div", null, a.description));
+          why.appendChild(h("div", "why", "Why: " + a.weather_rationale));
+          return [title(a.time_of_day), what, why];
+        })));
+      });
+
+      if (opts && (req.wants_hotels || req.wants_flights)) {
+        const stay = section("🏨 Hotels");
+        if (opts.hotels.length) {
+          stay.appendChild(dataTable(["Hotel", "Area", "Rating", "Per night", "Total", "Booking"], opts.hotels.map((x) => {
+            const name = h("div");
+            name.appendChild(h("strong", null, x.name));
+            if (choice && choice.recommended_hotel === x.name) name.appendChild(h("span", "badge good", "⭐ recommended"));
+            if (x.free_cancellation) name.appendChild(h("span", "badge", "free cancellation"));
+            const link = x.booking_url && /^https?:\/\//.test(x.booking_url)
+              ? Object.assign(h("a", null, "Open"), { href: x.booking_url, target: "_blank", rel: "noopener noreferrer" }) : "—";
+            return [name, x.area || "—", x.guest_rating !== null ? `${x.guest_rating}/10` : (x.star_rating !== null ? `${x.star_rating}★` : "—"),
+                    inr(x.price_per_night_inr), inr(x.total_price_inr), link];
+          })));
+        } else {
+          stay.appendChild(h("p", "empty", "No hotel results were found."));
+        }
+      }
+
+      if (opts && req.wants_flights) {
+        const fl = section("✈ Flights");
+        [["Outbound", opts.outbound_flights], ["Return", opts.return_flights]].forEach(([label, list]) => {
+          fl.appendChild(h("h3", null, label));
+          if (!list.length) { fl.appendChild(h("p", "empty", `No ${label.toLowerCase()} flights found.`)); return; }
+          fl.appendChild(dataTable(["Flight", "Route", "Departs", "Arrives", "Stops", "Price"], list.map((f) => [
+            `${f.airline} ${f.flight_number || ""}`.trim(), `${f.origin_iata} → ${f.destination_iata}`,
+            fmtDateTime(f.departure), fmtDateTime(f.arrival), f.stops === 0 ? "Non-stop" : String(f.stops), inr(f.price_inr),
+          ])));
+        });
+      }
+
+      if (choice && choice.rationale) {
+        const why = section("✅ Our pick");
+        why.appendChild(h("p", null, choice.rationale));
+        if (choice.estimated_total_inr !== null) why.appendChild(h("p", null, `Estimated total: ${inr(choice.estimated_total_inr)}`));
+      }
+      if (opts && opts.warnings.length) {
+        const notes = section("⚠ Travel notes");
+        opts.warnings.forEach((w) => notes.appendChild(h("div", "note", w)));
+      }
+
+      const pack = section("🎒 Packing list");
+      const byCategory = {};
+      plan.packing.items.forEach((i) => (byCategory[i.category] = byCategory[i.category] || []).push(i));
+      Object.keys(byCategory).sort().forEach((cat) => {
+        pack.appendChild(h("h3", null, title(cat)));
+        pack.appendChild(dataTable(["Item", "Qty", "Why"], byCategory[cat]
+          .sort((a, b) => Number(b.essential) - Number(a.essential))
+          .map((i) => {
+            const name = h("div");
+            name.appendChild(h("strong", null, i.name));
+            name.appendChild(h("span", i.essential ? "badge" : "badge warn", i.essential ? "essential" : "optional"));
+            return [name, String(i.quantity), i.reason];
+          })));
+      });
+      plan.packing.notes.forEach((n) => pack.appendChild(h("div", "note", n)));
+    }
+    
     async function ask() {
       const question = questionEl.value.trim();
       if (!question) return;
@@ -55,8 +206,10 @@
       submitBtn.disabled = true;
       submitBtn.textContent = "Thinking...";
       outputEl.style.display = "block";
+      responseEl.style.display = "block";
       responseEl.className = "box";
       responseEl.textContent = "Working on it...";
+      planEl.replaceChildren();
       toolsSection.style.display = "none";
       statusEl.textContent = "";
 
@@ -69,7 +222,12 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Request failed");
 
-        responseEl.textContent = data.response;
+        if (data.plan) {
+          responseEl.style.display = "none";
+          renderPlan(data.plan);
+        } else {
+          responseEl.textContent = data.response;
+        }
 
         toolsEl.replaceChildren();
         data.tool_logs.forEach((log) => {

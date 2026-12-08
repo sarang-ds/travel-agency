@@ -33,6 +33,7 @@ class TripRequest(BaseModel):
         default_factory=list, max_length=4,
         description="Alternate spellings and the nearest major city, e.g. ['Lonavla', 'Pune', 'Mumbai'].",
     )
+    country_code: str | None = Field(default=None, min_length=2, max_length=2, description="ISO 3166-1 alpha-2 country code of the destination, e.g. 'IN'.")
     trip_theme: str = Field(default="general", description="e.g. 'mountains', 'beach', 'city'.")
     start_date: date = Field(description="First day of the trip (ISO date).")
     end_date: date = Field(description="Last day of the trip (ISO date).")

@@ -26,7 +26,8 @@ async def weather_forecaster_node(state: TravelAgencyState, llm: BaseChatModel) 
     assert req is not None, "supervisor must parse the request first"
 
     try:
-        place = await weather_api.geocode(req.geocode_query, *req.geocode_fallbacks, req.destination)
+        place = await weather_api.geocode(req.geocode_query, *req.geocode_fallbacks, req.destination,
+                                          country_code=req.country_code)
     except (weather_api.LocationNotFound, httpx.HTTPError) as exc:
         msg = f"Weather Forecaster could not locate '{req.geocode_query}': {exc}"
         return {"fatal_error": msg, "errors": [msg],

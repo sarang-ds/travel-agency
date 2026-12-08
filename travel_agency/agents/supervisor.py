@@ -22,6 +22,8 @@ Rules:
 - `geocode_query` must be ONE real town/city name a geocoder understands. Expand acronyms
   (e.g. MMR = Mumbai Metropolitan Region). If the user wants "the mountains" near a region, pick the
   most popular hill destination near it (for MMR: Lonavala, Matheran or Karjat) and say so in `destination`.
+- `country_code`: ISO 3166-1 alpha-2 code of the destination's country (e.g. "IN" for India). Always set it.
+  For a region/state such as Goa, `geocode_query` must be a real town inside it (e.g. "Calangute"), not the region name.
 - `geocode_fallbacks`: alternate spellings plus the nearest major city (e.g. ["Lonavla", "Pune", "Mumbai"]).
 - Use ONLY the date anchors provided; "this weekend" = THIS_WEEKEND, "next week"/"next weekend" =
   NEXT_WEEK_WEEKEND, "weekend trip" with no other hint = THIS_WEEKEND. Never pick past dates.
@@ -86,35 +88,73 @@ def route_from_supervisor(state: TravelAgencyState) -> str:
     return state.next_agent or "__end__"
 
 
+TIME_OF_DAY_ORDER = ["morning", "afternoon", "evening"]
+
+
+def _flight_line(f) -> str:
+    stops = "non-stop" if f.stops == 0 else f"{f.stops} stop(s)"
+    return (f"- ✈ **{f.airline} {f.flight_number or ''}**".rstrip() + f" — {f.origin_iata} → {f.destination_iata}, "
+            f"{f.departure:%a %d %b %H:%M} → {f.arrival:%H:%M}, {stops}, ₹{f.price_inr:,.0f}")
+
+
 def render_markdown(plan: TravelPlan) -> str:
     r, w = plan.request, plan.weather
-    lines = [f"# Trip plan: {r.destination}", f"**Dates:** {r.start_date} → {r.end_date}  ",
-             f"**Weather source:** {w.source} ({w.location_name}) — overall **{w.overall}**", "",
-             "## Weather"]
+    trip_days = r.trip_days
+    lines = [f"# Trip plan: {r.destination}", "",
+             "## 📍 Destination",
+             f"- **Destination:** {r.destination}",
+             f"- **Resolved location:** {w.location_name}",
+             f"- **Dates:** {r.start_date:%a %d %b %Y} → {r.end_date:%a %d %b %Y} ({len(trip_days)} day(s))",
+             f"- **Travellers:** {r.travelers}",
+             f"- **Preferences:** {', '.join(r.preferences) or 'None stated'}",
+             f"- **Overall weather:** {w.overall} (source: {w.source})",
+             "", "## 🌦 Weather"]
     for d in w.days:
         rain = f"{d.precipitation_mm:.1f} mm" + (f", {d.precipitation_probability_pct}% chance" if d.precipitation_probability_pct is not None else "")
         lines.append(f"- **{d.day:%a %d %b}:** {d.description}, {d.temp_min_c:.0f}–{d.temp_max_c:.0f}°C, rain {rain}")
-    lines += ["", "## Itinerary", f"_{plan.tour.weather_strategy}_"]
-    for a in sorted(plan.tour.activities, key=lambda a: (a.day, ["morning", "afternoon", "evening"].index(a.time_of_day))):
-        tag = " (indoor/covered)" if a.indoor_or_covered else ""
-        diff = f", {a.difficulty}" if a.difficulty else ""
-        lines.append(f"- **{a.day:%a} {a.time_of_day} — {a.name}** [{a.category}{diff}]{tag}: {a.description} "
-                     f"_Why: {a.weather_rationale}_")
-    if plan.travel_options and (plan.travel_options.hotels or plan.travel_options.outbound_flights):
-        c = plan.travel_choice
-        lines += ["", "## Stay & travel (MakeMyTrip)"]
-        for h in plan.travel_options.hotels[:3]:
-            pick = " ⭐ recommended" if c and c.recommended_hotel == h.name else ""
-            lines.append(f"- **{h.name}** — ₹{h.price_per_night_inr:,.0f}/night{pick}")
-        for f in plan.travel_options.outbound_flights[:3]:
-            lines.append(f"- ✈ {f.airline} {f.flight_number or ''} {f.origin_iata}→{f.destination_iata} "
-                         f"{f.departure:%d %b %H:%M}, ₹{f.price_inr:,.0f}, {f.stops} stop(s)")
-        if c:
-            lines.append(f"_{c.rationale}_")
-    lines += ["", "## Packing list"]
+
+    lines += ["", "## 🗓 Itinerary", f"_{plan.tour.weather_strategy}_"]
+    for n, day in enumerate(trip_days, start=1):
+        day_forecast = w.for_day(day)
+        heading = f"### Day {n} — {day:%a %d %b}" + (f" ({day_forecast.description}, {day_forecast.temp_min_c:.0f}–{day_forecast.temp_max_c:.0f}°C)" if day_forecast else "")
+        lines += ["", heading]
+        todays = sorted((a for a in plan.tour.activities if a.day == day), key=lambda a: TIME_OF_DAY_ORDER.index(a.time_of_day))
+        for a in todays:
+            tag = " (indoor/covered)" if a.indoor_or_covered else ""
+            diff = f", {a.difficulty}" if a.difficulty else ""
+            lines.append(f"- **{a.time_of_day.title()} — {a.name}** [{a.category}{diff}]{tag}: {a.description} "
+                         f"_Why: {a.weather_rationale}_")
+        if not todays:
+            lines.append("- No activities planned.")
+
+    opts, c = plan.travel_options, plan.travel_choice
+    if opts and (r.wants_hotels or r.wants_flights):
+        lines += ["", "## 🏨 Hotels"]
+        if opts.hotels:
+            for h in opts.hotels[:5]:
+                pick = " ⭐ recommended" if c and c.recommended_hotel == h.name else ""
+                total = f", ₹{h.total_price_inr:,.0f} total" if h.total_price_inr else ""
+                lines.append(f"- **{h.name}**{pick} — ₹{h.price_per_night_inr:,.0f}/night{total}")
+        else:
+            lines.append("- No hotel results were found.")
+    if opts and r.wants_flights:
+        lines += ["", "## ✈ Flights", "", "### Outbound"]
+        lines += [_flight_line(f) for f in opts.outbound_flights[:5]] or ["- No outbound flights found."]
+        lines += ["", "### Return"]
+        lines += [_flight_line(f) for f in opts.return_flights[:5]] or ["- No return flights found."]
+    if c and c.rationale:
+        lines += ["", f"**Why these picks:** {c.rationale}"]
+    if opts and opts.warnings:
+        lines += [""] + [f"> ⚠ {x}" for x in opts.warnings]
+
+    lines += ["", "## 🎒 Packing list"]
+    by_category: dict[str, list] = {}
     for i in sorted(plan.packing.items, key=lambda i: (i.category, not i.essential)):
-        lines.append(f"- [{i.category}] {i.name} ×{i.quantity}{'' if i.essential else ' (optional)'} — {i.reason}")
-    lines += [f"> {n}" for n in plan.packing.notes]
+        by_category.setdefault(i.category, []).append(i)
+    for category, items in by_category.items():
+        lines += ["", f"### {category.replace('_', ' ').title()}"]
+        lines += [f"- {i.name} ×{i.quantity}{'' if i.essential else ' (optional)'} — {i.reason}" for i in items]
+    lines += [""] + [f"> {n}" for n in plan.packing.notes]
     return "\n".join(lines)
 
 
