@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-import requests
+import httpx
 
 from travel_agency.schemas import DailyForecast, SkyCondition, WeatherForecast
 
@@ -49,14 +49,14 @@ def wmo_to_condition(code: int | None) -> SkyCondition:
     return "unknown"
 
 
-def geocode(*queries: str) -> dict[str, Any]:
+async def geocode(*queries: str) -> dict[str, Any]:
     """Return the first Open-Meteo geocoding hit for the first query that resolves."""
     for query in filter(None, (q.strip() for q in queries)):
-        resp = requests.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": query, "count": 1},
-            timeout=HTTP_TIMEOUT,
-        )
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            resp = await client.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": query, "count": 1},
+            )
         resp.raise_for_status()
         results = resp.json().get("results")
         if results:
@@ -64,28 +64,28 @@ def geocode(*queries: str) -> dict[str, Any]:
     raise LocationNotFound(f"Could not find a location for {queries!r}.")
 
 
-def fetch_daily_forecast(place: dict[str, Any], start: date, end: date, today: date) -> WeatherForecast:
+async def fetch_daily_forecast(place: dict[str, Any], start: date, end: date, today: date) -> WeatherForecast:
     if (end - today).days >= FORECAST_HORIZON_DAYS or start < today:
         raise ForecastUnavailable(f"Live forecast only covers today..+{FORECAST_HORIZON_DAYS - 1} days.")
     try:
-        resp = requests.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": place["latitude"],
-                "longitude": place["longitude"],
-                "daily": ",".join([
-                    "weather_code", "temperature_2m_max", "temperature_2m_min",
-                    "precipitation_sum", "precipitation_probability_max", "wind_speed_10m_max",
-                ]),
-                "timezone": "auto",
-                "start_date": start.isoformat(),
-                "end_date": end.isoformat(),
-            },
-            timeout=HTTP_TIMEOUT,
-        )
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            resp = await client.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": place["latitude"],
+                    "longitude": place["longitude"],
+                    "daily": ",".join([
+                        "weather_code", "temperature_2m_max", "temperature_2m_min",
+                        "precipitation_sum", "precipitation_probability_max", "wind_speed_10m_max",
+                    ]),
+                    "timezone": "auto",
+                    "start_date": start.isoformat(),
+                    "end_date": end.isoformat(),
+                },
+            )
         resp.raise_for_status()
-    except requests.RequestException as exc:
-        raise ForecastUnavailable(f"Open-Meteo request failed: {exc}") from exc
+    except httpx.HTTPError as exc:
+        raise ForecastUnavailable(f"Open-Meteo request failed: {exc!r}") from exc
 
     payload = resp.json()
     daily = payload["daily"]

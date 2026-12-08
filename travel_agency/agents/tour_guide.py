@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from langchain_core.language_models import BaseChatModel
 
-from travel_agency.llm import invoke_structured
+from travel_agency.llm import ainvoke_structured, invoke_structured
 from travel_agency.schemas import AgentLogEntry, TourPlan, WeatherForecast
 from travel_agency.state import TravelAgencyState
 
@@ -39,7 +39,7 @@ def find_weather_conflicts(tour: TourPlan, weather: WeatherForecast) -> list[str
     return problems
 
 
-def tour_guide_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
+async def tour_guide_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
     req, weather = state.trip_request, state.weather
     assert req is not None and weather is not None, "Tour Guide requires the trip request and forecast"
 
@@ -51,7 +51,7 @@ def tour_guide_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
     )
     feedback = ""
     for attempt in range(MAX_ATTEMPTS):
-        tour = invoke_structured(llm, TourPlan, SYSTEM_PROMPT, user_prompt + feedback)
+        tour = await ainvoke_structured(llm, TourPlan, SYSTEM_PROMPT, user_prompt + feedback)
         conflicts = find_weather_conflicts(tour, weather)
         if not conflicts:
             break

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from langchain_core.language_models import BaseChatModel
 
-from travel_agency.llm import invoke_structured
+from travel_agency.llm import ainvoke_structured, invoke_structured
 from travel_agency.schemas import AgentLogEntry, PackingItem, PackingList, TourPlan, WeatherForecast
 from travel_agency.state import TravelAgencyState
 
@@ -45,7 +45,7 @@ def ensure_essentials(packing: PackingList, weather: WeatherForecast, tour: Tour
                        notes=[*packing.notes, f"Supervisor guardrail added {len(extra)} essential item(s)."])
 
 
-def packer_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
+async def packer_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
     req, weather, tour = state.trip_request, state.weather, state.tour_plan
     assert req and weather and tour, "Packer requires request, forecast and tour plan"
 
@@ -55,7 +55,7 @@ def packer_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
         f"Forecast (overall={weather.overall}):\n{weather.model_dump_json(include={'days'}, indent=1)}\n"
         f"Activities:\n{tour.model_dump_json(include={'activities'}, indent=1)}"
     )
-    packing = ensure_essentials(invoke_structured(llm, PackingList, SYSTEM_PROMPT, user_prompt), weather, tour)
+    packing = ensure_essentials(await ainvoke_structured(llm, PackingList, SYSTEM_PROMPT, user_prompt), weather, tour)
     return {
         "packing_list": packing,
         "trace": [AgentLogEntry(agent="packer", action="packing_list_created",

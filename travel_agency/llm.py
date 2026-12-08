@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 import os
 import time
 from typing import TypeVar
@@ -76,4 +77,26 @@ def invoke_structured(llm: BaseChatModel, schema: type[T], system: str, user: st
                 raise
             last_error = exc
             logger.warning("%s attempt %d: Groq %s, retrying", schema.__name__, attempt + 1, _groq_error_code(exc))
+    raise ValueError(f"LLM could not produce a valid {schema.__name__}: {last_error}")
+
+
+async def ainvoke_structured(llm: BaseChatModel, schema: type[T], system: str, user: str) -> T:
+    """Async twin of invoke_structured (same retry policy, non-blocking sleeps)."""
+    structured = llm.with_structured_output(schema)
+    messages = [SystemMessage(content=system), HumanMessage(content=user)]
+    last_error: Exception | None = None
+    for attempt in range(MAX_STRUCTURED_ATTEMPTS):
+        try:
+            result = await structured.ainvoke(messages)
+            return result if isinstance(result, schema) else schema.model_validate(result)
+        except (ValidationError, ValueError) as exc:
+            last_error = exc
+            messages.append(HumanMessage(content=f"Your previous answer was invalid: {exc}. Fix it and answer again."))
+        except groq.RateLimitError as exc:
+            last_error = exc
+            await asyncio.sleep(_retry_after_seconds(exc))
+        except groq.BadRequestError as exc:
+            if _groq_error_code(exc) not in RETRYABLE_GROQ_CODES:
+                raise
+            last_error = exc
     raise ValueError(f"LLM could not produce a valid {schema.__name__}: {last_error}")

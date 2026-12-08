@@ -1,11 +1,12 @@
 # AI Travel Agency
 
-A FastAPI app where a **LangGraph supervisor agent** coordinates three subordinate agents (Groq, Llama 3.3 70B via LangChain) and saves every validated trip plan to a **SQL database** (SQLite by default, via SQLAlchemy).
+A FastAPI app where a **LangGraph supervisor agent** coordinates four subordinate agents (Groq via LangChain) and saves every validated trip plan to a **SQL database** (SQLite by default, via SQLAlchemy).
 
 | Agent | Responsibility | Depends on |
 |-------|----------------|------------|
 | Supervisor | Parses the request (destination, dates), routes subordinates in dependency order, aggregates and persists the `TravelPlan` | — |
 | Weather Forecaster | Daily temperature + rain forecast for the trip dates ([Open-Meteo](https://open-meteo.com), **no API key**; seasonal estimate beyond 16 days) | Supervisor intake |
+| Travel Options \| Hotels/flights from MakeMyTrip pages read through the [Bright Data MCP](https://brightdata.com) server (`search_engine` + `web_fetch`), extracted into Pydantic models; shortlist picked by the LLM \| Weather \|
 | Tour Guide | Hiking trails, restaurants and sights chosen per day for the forecast (covered/easy options when wet, scenic hikes when dry) | Weather |
 | Packer | Packing list justified by the forecast **and** the chosen activities | Weather + Tour Guide |
 

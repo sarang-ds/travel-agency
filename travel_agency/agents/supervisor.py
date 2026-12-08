@@ -9,7 +9,7 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import ValidationError
 
 from travel_agency.dates import next_week_weekend, upcoming_weekend
-from travel_agency.llm import invoke_structured
+from travel_agency.llm import ainvoke_structured
 from travel_agency.schemas import AgentLogEntry, RouteDecision, TravelPlan, TripRequest
 from travel_agency.state import TravelAgencyState
 
@@ -25,10 +25,12 @@ Rules:
 - `geocode_fallbacks`: alternate spellings plus the nearest major city (e.g. ["Lonavla", "Pune", "Mumbai"]).
 - Use ONLY the date anchors provided; "this weekend" = THIS_WEEKEND, "next week"/"next weekend" =
   NEXT_WEEK_WEEKEND, "weekend trip" with no other hint = THIS_WEEKEND. Never pick past dates.
+- `origin_city`/`origin_iata`/`destination_iata`: only if the user says where they travel from or asks about flights;
+  set `wants_flights=true` only when flights are requested. `budget_inr` only if a budget is stated.
 - `preferences` only lists wishes the user actually stated."""
 
 
-def parse_trip_request(state: TravelAgencyState, llm: BaseChatModel) -> TripRequest:
+async def parse_trip_request(state: TravelAgencyState, llm: BaseChatModel) -> TripRequest:
     this_sat, this_sun = upcoming_weekend(state.today)
     next_sat, next_sun = next_week_weekend(state.today)
     anchors = (
@@ -36,7 +38,7 @@ def parse_trip_request(state: TravelAgencyState, llm: BaseChatModel) -> TripRequ
         f"THIS_WEEKEND={this_sat.isoformat()}..{this_sun.isoformat()}\n"
         f"NEXT_WEEK_WEEKEND={next_sat.isoformat()}..{next_sun.isoformat()}"
     )
-    req = invoke_structured(llm, TripRequest, INTAKE_PROMPT, f"{anchors}\n\nUser request: {state.user_query}")
+    req = await ainvoke_structured(llm, TripRequest, INTAKE_PROMPT, f"{anchors}\n\nUser request: {state.user_query}")
     if req.start_date < state.today:
         req = req.model_copy(update={"start_date": this_sat, "end_date": this_sun})
     return req
@@ -48,6 +50,8 @@ def decide_next(state: TravelAgencyState) -> RouteDecision:
         return RouteDecision(next="__end__", reason=f"Stopping: {state.fatal_error}")
     if state.weather is None:
         return RouteDecision(next="weather_forecaster", reason="Forecast needed before planning.")
+    if state.travel_options is None:
+        return RouteDecision(next="travel_options", reason="Fetch real hotels/flights via MakeMyTrip MCP.")
     if state.tour_plan is None:
         return RouteDecision(next="tour_guide", reason="Forecast ready; activities can be weather-aware.")
     if state.packing_list is None:
@@ -57,11 +61,11 @@ def decide_next(state: TravelAgencyState) -> RouteDecision:
     return RouteDecision(next="__end__", reason="Plan complete.")
 
 
-def supervisor_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
+async def supervisor_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
     update: dict = {"trace": []}
     if state.trip_request is None:
         try:
-            req = parse_trip_request(state, llm)
+            req = await parse_trip_request(state, llm)
         except (ValueError, ValidationError) as exc:
             msg = f"Could not understand the trip request: {exc}"
             return {"fatal_error": msg, "errors": [msg], "next_agent": "__end__",
@@ -96,6 +100,17 @@ def render_markdown(plan: TravelPlan) -> str:
         diff = f", {a.difficulty}" if a.difficulty else ""
         lines.append(f"- **{a.day:%a} {a.time_of_day} — {a.name}** [{a.category}{diff}]{tag}: {a.description} "
                      f"_Why: {a.weather_rationale}_")
+    if plan.travel_options and (plan.travel_options.hotels or plan.travel_options.outbound_flights):
+        c = plan.travel_choice
+        lines += ["", "## Stay & travel (MakeMyTrip)"]
+        for h in plan.travel_options.hotels[:3]:
+            pick = " ⭐ recommended" if c and c.recommended_hotel == h.name else ""
+            lines.append(f"- **{h.name}** — ₹{h.price_per_night_inr:,.0f}/night{pick}")
+        for f in plan.travel_options.outbound_flights[:3]:
+            lines.append(f"- ✈ {f.airline} {f.flight_number or ''} {f.origin_iata}→{f.destination_iata} "
+                         f"{f.departure:%d %b %H:%M}, ₹{f.price_inr:,.0f}, {f.stops} stop(s)")
+        if c:
+            lines.append(f"_{c.rationale}_")
     lines += ["", "## Packing list"]
     for i in sorted(plan.packing.items, key=lambda i: (i.category, not i.essential)):
         lines.append(f"- [{i.category}] {i.name} ×{i.quantity}{'' if i.essential else ' (optional)'} — {i.reason}")
@@ -106,7 +121,8 @@ def render_markdown(plan: TravelPlan) -> str:
 def finalize_node(state: TravelAgencyState, save_plan: SavePlanFn) -> dict:
     assert state.trip_request and state.weather and state.tour_plan and state.packing_list
     plan = TravelPlan(user_query=state.user_query, request=state.trip_request, weather=state.weather,
-                      tour=state.tour_plan, packing=state.packing_list, summary_markdown="")
+                      tour=state.tour_plan, packing=state.packing_list, travel_options=state.travel_options,
+                      travel_choice=state.travel_choice, summary_markdown="")
     plan = plan.model_copy(update={"summary_markdown": render_markdown(plan)})
 
     entry = AgentLogEntry(agent="supervisor", action="finalized_plan", detail={"plan_id": plan.plan_id})

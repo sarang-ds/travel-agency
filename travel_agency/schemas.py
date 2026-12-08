@@ -11,8 +11,8 @@ MAX_TRIP_DAYS = 14
 WET_PRECIP_MM = 2.0
 WET_PRECIP_PROBABILITY = 60
 
-AgentName = Literal["supervisor", "weather_forecaster", "tour_guide", "packer"]
-RouteTarget = Literal["weather_forecaster", "tour_guide", "packer", "finalize", "__end__"]
+AgentName = Literal["supervisor", "weather_forecaster", "travel_options", "tour_guide", "packer", "chat_agent"]
+RouteTarget = Literal["weather_forecaster", "travel_options", "tour_guide", "packer", "finalize", "__end__"]
 SkyCondition = Literal["clear", "cloudy", "fog", "drizzle", "rain", "snow", "thunderstorm", "unknown"]
 ActivityCategory = Literal["hike", "restaurant", "sight"]
 PackingCategory = Literal[
@@ -38,6 +38,12 @@ class TripRequest(BaseModel):
     end_date: date = Field(description="Last day of the trip (ISO date).")
     travelers: int = Field(default=1, ge=1, le=20)
     preferences: list[str] = Field(default_factory=list, description="Explicit wishes, e.g. 'vegetarian', 'easy hikes'.")
+    origin_city: str | None = Field(default=None, description="City the traveller departs from, e.g. 'Mumbai'. Null if not stated.")
+    origin_iata: str | None = Field(default=None, min_length=3, max_length=3, description="IATA code of the origin airport if flights are relevant, e.g. 'BOM'.")
+    destination_iata: str | None = Field(default=None, min_length=3, max_length=3, description="IATA code of the nearest airport to the destination, e.g. 'PNQ'.")
+    budget_inr: int | None = Field(default=None, ge=0, description="Total budget in INR if the user stated one.")
+    wants_flights: bool = False
+    wants_hotels: bool = True
 
     @model_validator(mode="after")
     def _check_dates(self) -> "TripRequest":
@@ -111,6 +117,73 @@ class SeasonalEstimate(BaseModel):
     """LLM fallback output when the live forecast is unavailable (e.g. > 16 days ahead)."""
 
     days: list[DailyForecast] = Field(min_length=1)
+
+
+# --------------------------------------------------------------------------- #
+# Subordinate 4: Travel Options (MakeMyTrip MCP)
+# --------------------------------------------------------------------------- #
+class HotelOption(BaseModel):
+    name: str
+    area: str | None = None
+    star_rating: float | None = Field(default=None, ge=0, le=5)
+    guest_rating: float | None = Field(default=None, ge=0, le=10)
+    price_per_night_inr: float = Field(ge=0)
+    total_price_inr: float | None = Field(default=None, ge=0)
+    free_cancellation: bool | None = None
+    amenities: list[str] = Field(default_factory=list)
+    booking_url: str | None = None
+    source: Literal["makemytrip-mcp"] = "makemytrip-mcp"
+
+
+class FlightOption(BaseModel):
+    airline: str
+    flight_number: str | None = None
+    origin_iata: str = Field(min_length=3, max_length=3)
+    destination_iata: str = Field(min_length=3, max_length=3)
+    departure: datetime
+    arrival: datetime
+    duration_minutes: int | None = Field(default=None, ge=0)
+    stops: int = Field(default=0, ge=0)
+    price_inr: float = Field(ge=0)
+    booking_url: str | None = None
+    source: Literal["makemytrip-mcp"] = "makemytrip-mcp"
+
+    @model_validator(mode="after")
+    def _arrival_after_departure(self) -> "FlightOption":
+        if self.arrival <= self.departure:
+            raise ValueError("arrival must be after departure")
+        return self
+
+
+class TravelOptions(BaseModel):
+    """Raw (validated) MCP results."""
+
+    hotels: list[HotelOption] = Field(default_factory=list)
+    outbound_flights: list[FlightOption] = Field(default_factory=list)
+    return_flights: list[FlightOption] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+class ExtractedHotels(BaseModel):
+    """LLM structured output: hotels read from a fetched MakeMyTrip page."""
+
+    hotels: list[HotelOption] = Field(default_factory=list, max_length=10)
+
+
+class ExtractedFlights(BaseModel):
+    """LLM structured output: flights read from a fetched MakeMyTrip page."""
+
+    flights: list[FlightOption] = Field(default_factory=list, max_length=10)
+
+
+class TravelOptionsShortlist(BaseModel):
+    """LLM structured output: picks FROM the MCP results, never invents new ones."""
+
+    recommended_hotel: str | None = Field(default=None, description="Exact `name` of a hotel from the provided list.")
+    recommended_outbound_flight: str | None = Field(default=None, description="Exact `flight_number` or `airline` from the provided list.")
+    recommended_return_flight: str | None = None
+    rationale: str = Field(description="Why these fit budget, weather and preferences.")
+    estimated_total_inr: float | None = Field(default=None, ge=0)
+
 
 
 # --------------------------------------------------------------------------- #
@@ -199,4 +272,6 @@ class TravelPlan(BaseModel):
     weather: WeatherForecast
     tour: TourPlan
     packing: PackingList
+    travel_options: TravelOptions | None = None
+    travel_choice: TravelOptionsShortlist | None = None
     summary_markdown: str

@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import logging
 
-import requests
+import httpx
 from langchain_core.language_models import BaseChatModel
 
-from travel_agency.llm import invoke_structured
+from travel_agency.llm import ainvoke_structured
 from travel_agency.schemas import AgentLogEntry, SeasonalEstimate, WeatherForecast
 from travel_agency.state import TravelAgencyState
 from travel_agency.tools import weather_api
@@ -21,23 +21,23 @@ SEASONAL_PROMPT = (
 )
 
 
-def weather_forecaster_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
+async def weather_forecaster_node(state: TravelAgencyState, llm: BaseChatModel) -> dict:
     req = state.trip_request
     assert req is not None, "supervisor must parse the request first"
 
     try:
-        place = weather_api.geocode(req.geocode_query, *req.geocode_fallbacks, req.destination)
-    except (weather_api.LocationNotFound, requests.RequestException) as exc:
+        place = await weather_api.geocode(req.geocode_query, *req.geocode_fallbacks, req.destination)
+    except (weather_api.LocationNotFound, httpx.HTTPError) as exc:
         msg = f"Weather Forecaster could not locate '{req.geocode_query}': {exc}"
         return {"fatal_error": msg, "errors": [msg],
                 "trace": [AgentLogEntry(agent="weather_forecaster", action="geocode_failed", detail={"error": str(exc)})]}
 
     try:
-        forecast = weather_api.fetch_daily_forecast(place, req.start_date, req.end_date, state.today)
+        forecast = await weather_api.fetch_daily_forecast(place, req.start_date, req.end_date, state.today)
         action = "live_forecast"
     except weather_api.ForecastUnavailable as exc:
         logger.warning("Falling back to seasonal estimate: %s", exc)
-        estimate = invoke_structured(
+        estimate = await ainvoke_structured(
             llm, SeasonalEstimate, SEASONAL_PROMPT,
             f"Place: {weather_api.format_place(place)} (lat {place['latitude']}, lon {place['longitude']})\n"
             f"Dates: {', '.join(d.isoformat() for d in req.trip_days)}",

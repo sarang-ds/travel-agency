@@ -65,14 +65,13 @@ def index():
 
 
 @app.post("/api/plan-trip", response_model=TripPlanResponse)
-@app.post("/api/chat", response_model=TripPlanResponse, deprecated=True)
-def plan_trip(req: TripPlanRequest):
+async def plan_trip(req: TripPlanRequest):
     question = req.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question must not be empty.")
 
     try:
-        state = run_travel_agency(question)
+        state = await run_travel_agency(question)
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     except groq.RateLimitError:

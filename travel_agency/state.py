@@ -8,15 +8,17 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from travel_agency.schemas import (
-    AgentLogEntry, PackingList, RouteTarget, TourPlan, TravelPlan, TripRequest, WeatherForecast,
+    AgentLogEntry, PackingList, RouteTarget, TourPlan, TravelOptions, TravelOptionsShortlist,
+    TravelPlan, TripRequest, WeatherForecast,
 )
-
 
 class TravelAgencyState(BaseModel):
     user_query: str
     today: date
     trip_request: TripRequest | None = None
     weather: WeatherForecast | None = None
+    travel_options: TravelOptions | None = None
+    travel_choice: TravelOptionsShortlist | None = None
     tour_plan: TourPlan | None = None
     packing_list: PackingList | None = None
     final_plan: TravelPlan | None = None
