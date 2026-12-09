@@ -7,13 +7,17 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 import groq
 from pydantic import BaseModel, Field
 
 import database
+
+from travel_agency.agents.chat_agent import answer_question
 from travel_agency.graph import run_travel_agency
-from travel_agency.schemas import TravelPlan
+from travel_agency.schemas import TravelPlan, ChatReply, ChatTurn
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -58,10 +62,15 @@ class TripPlanResponse(BaseModel):
     plan: TravelPlan | None
     errors: list[str]
 
+class ChatRequest(BaseModel):
+    plan_id: str = Field(min_length=1, max_length=36)
+    message: str = Field(min_length=1, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
 
 @app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/plan-trip", response_model=TripPlanResponse)
@@ -119,3 +128,35 @@ def get_plan(plan_id: str):
     if plan is None:
         raise HTTPException(status_code=404, detail="Plan not found.")
     return plan
+
+
+@app.post("/api/chat", response_model=ChatReply)
+async def chat(req: ChatRequest):
+    message = req.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message must not be empty.")
+
+    try:
+        plan = await run_in_threadpool(database.get_plan, req.plan_id)
+    except database.DatabaseError as exc:
+        logger.error("%s", exc)
+        raise HTTPException(status_code=500, detail="Could not read travel plan.")
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan not found.")
+
+    try:
+        return await answer_question(plan, message, req.history)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    except groq.RateLimitError:
+        logger.warning("Groq rate limit reached")
+        raise HTTPException(status_code=429, detail="The AI service is rate-limited right now. Please retry in a few seconds.")
+    except groq.APIConnectionError:
+        logger.exception("Cannot reach Groq")
+        raise HTTPException(status_code=503, detail="Cannot reach the AI service (network/DNS issue). Check your connection and retry.")
+    except (groq.BadRequestError, ValueError):
+        logger.exception("Chat agent failed to produce a valid structured answer")
+        raise HTTPException(status_code=502, detail="The assistant could not answer. Please rephrase and try again.")
+    except Exception:
+        logger.exception("Chat agent failed")
+        raise HTTPException(status_code=502, detail="The chat agent failed to respond.")

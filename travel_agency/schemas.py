@@ -276,3 +276,22 @@ class TravelPlan(BaseModel):
     travel_options: TravelOptions | None = None
     travel_choice: TravelOptionsShortlist | None = None
     summary_markdown: str
+
+
+ChatTopic = Literal["trip_details", "weather", "itinerary", "hotels", "flights", "packing", "general_knowledge"]
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class ChatReply(BaseModel):
+    """LLM structured output for the chat agent."""
+
+    answer: str = Field(min_length=1, description="Direct, concise answer. Plain text or light Markdown.")
+    grounded_in: list[ChatTopic] = Field(
+        min_length=1,
+        description="Plan sections the answer relies on; use 'general_knowledge' if it is not in the plan.",
+    )
+    suggested_followups: list[str] = Field(default_factory=list, max_length=3, description="Up to 3 short follow-up questions.")
